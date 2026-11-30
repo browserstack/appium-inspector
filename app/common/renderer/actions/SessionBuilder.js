@@ -1092,10 +1092,9 @@ export function initFromQueryString(loadNewSession) {
  */
 export function initAaDashboardSession(loadNewSession) {
   return async (dispatch, getState) => {
-    if (!isAaDashboard() || aaDashboardAttached) {
+    if (!isAaDashboard()) {
       return;
     }
-    aaDashboardAttached = true;
 
     const url = new URL(window.location.href);
     const username = url.searchParams.get('username');
@@ -1104,12 +1103,27 @@ export function initAaDashboardSession(loadNewSession) {
 
     // Point the Inspector at hub-cloud using the dashboard's credentials (the BrowserStack
     // vendor reads server.browserstack.username/accessKey and defaults host to hub-cloud).
+    // Run on every builder mount (not gated by aaDashboardAttached) so that returning to the
+    // builder after a detach keeps the BrowserStack server + creds, instead of falling back to
+    // the default Appium-server (127.0.0.1) screen with no credentials.
     await changeServerType(SERVER_TYPES.BROWSERSTACK)(dispatch, getState);
     await setServerParam('username', username, SERVER_TYPES.BROWSERSTACK)(dispatch, getState);
     await setServerParam('accessKey', accessKey, SERVER_TYPES.BROWSERSTACK)(dispatch, getState);
 
-    if (sessionId) {
-      await loadNewSession(null, sessionId);
+    if (!sessionId) {
+      return;
     }
+
+    if (aaDashboardAttached) {
+      // Returning to the builder after a manual detach: preselect the embedded session so the
+      // user can re-attach in one click via "Attach to Session", instead of landing on an empty
+      // Attach screen. Not auto-attaching here avoids a detach -> reattach loop.
+      dispatch({type: SET_ATTACH_SESS_ID, attachSessId: sessionId});
+      return;
+    }
+
+    // First load: auto-attach to the embedded session exactly once.
+    aaDashboardAttached = true;
+    await loadNewSession(null, sessionId);
   };
 }

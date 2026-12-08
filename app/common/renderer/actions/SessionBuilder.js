@@ -2,6 +2,7 @@ import _ from 'lodash';
 import sanitize from 'sanitize-filename';
 
 import {
+  checkIfAllParamsPresent,
   SAVED_SESSIONS,
   SERVER_ARGS,
   SESSION_SERVER_PARAMS,
@@ -20,6 +21,7 @@ import i18n from '../i18next.js';
 import WDSessionStarter from '../lib/appium/session-starter.js';
 import {VENDOR_MAP} from '../lib/vendor/map.js';
 import {getSetting, ipcRenderer, setSetting} from '../polyfills.js';
+import {APPLIVE_SESSION_LOOKUP} from '../utils/applive-session-lookup.js';
 import {
   fetchSessionInformation,
   formatSeleniumGridSessions,
@@ -788,7 +790,7 @@ export function getRunningSessions() {
     const protocol = https ? 'https' : 'http';
     const adjPath = path.endsWith('/') ? path : `${path}/`;
     const baseUrl = `${protocol}://${host}:${port}${adjPath}`;
-    const sessions = await fetchAllSessions(baseUrl, headers);
+    const {sessions, lookupFailed} = await fetchAllSessions(baseUrl, headers);
     dispatch({type: GET_SESSIONS_DONE, sessions});
 
     // set attachSessId if only one session found
@@ -801,6 +803,8 @@ export function getRunningSessions() {
         dispatch({type: SET_ATTACH_SESS_ID, attachSessId: null});
       }
     }
+    // App Live polls this until a session appears (see utils/applive-session-lookup.js)
+    return {sessions, lookupFailed};
   };
 }
 
@@ -809,9 +813,16 @@ async function fetchAllSessions(baseUrl, headers) {
   const oldAppiumSessionsEndpoint = `${baseUrl}sessions`; // Appium 1-2
   const seleniumSessionsEndpoint = `${baseUrl}status`;
 
+  // In App Live the Appium session may still be starting, which slows these calls past ky's 10 s default
+  const timeoutParams = checkIfAllParamsPresent()
+    ? {timeout: APPLIVE_SESSION_LOOKUP.REQUEST_TIMEOUT_MS}
+    : {};
+  // only the session-list endpoints count: /status answers even while Appium is busy creating a session
+  let failedSessionListEndpoints = 0;
+
   async function fetchSessionsFromEndpoint(url) {
     try {
-      const res = await fetchSessionInformation({url, headers});
+      const res = await fetchSessionInformation({url, headers, ...timeoutParams});
       const value = url === seleniumSessionsEndpoint
         ? formatSeleniumGridSessions(res)
         : (res.value ?? []);
@@ -820,6 +831,9 @@ async function fetchAllSessions(baseUrl, headers) {
       // silently empty the session list. Treat any non-array as "no sessions".
       return Array.isArray(value) ? value : [];
     } catch {
+      if (url !== seleniumSessionsEndpoint) {
+        failedSessionListEndpoints += 1;
+      }
       return [];
     }
   }
@@ -830,7 +844,12 @@ async function fetchAllSessions(baseUrl, headers) {
     fetchSessionsFromEndpoint(seleniumSessionsEndpoint),
   ]);
 
-  return [...appiumSessions, ...oldAppiumSessions, ...seleniumSessions];
+  return {
+    sessions: [...appiumSessions, ...oldAppiumSessions, ...seleniumSessions],
+    // both session-list endpoints threw (unreachable, timed out or erroring), as opposed to
+    // "answered, no sessions" (Appium 3 has no /sessions, so it throws there too)
+    lookupFailed: failedSessionListEndpoints === 2,
+  };
 }
 
 export function startDesiredCapsNameEditor() {
